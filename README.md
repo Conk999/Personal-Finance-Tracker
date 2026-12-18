@@ -13,6 +13,11 @@ A free, serverless automated personal finance tracker connecting **Gmail**, **Go
   - Enforces GoPay Merchant's **Rp10,000** minimum payout threshold (for both manual `cair` and the scheduled 22:00 auto-settlement).
   - Logs payouts as **`Menunggu Pencairan`** (Pending Settlement): deducts GoPay Merchant immediately while holding BCA unchanged until confirmed via the **`✅ Dana Masuk BCA`** button or auto-matched against an incoming BCA credit email.
 - **Auto-Savings to SeaBank:** Categorizing an expense from another wallet as **`Nabung`** automatically transfers that balance into **SeaBank**.
+- **Interactive `/start` Menu (Just Type the Amount):** Uses a `CacheService` state machine so you can tap actions & wallets and only type the amount (e.g. `25k` or `25k coffee`).
+- **2-Tap Destination Sub-Buttons for `🔄 Transfer`:** When an incoming bank email is actually a transfer between your own wallets, Tap 1 (`🔄 Transfer`) lists destination wallets (excluding the source wallet) and Tap 2 moves balances cleanly with full balance details—excluded from expenses.
+- **`Paylater` Tab & Auto Reminders (D-3, D-1, D-0):** Supports 2 bill types — **`🔁 Rutin`** (monthly subscriptions/auto-debit, auto-reset to `Belum` on the 1st) and **`1️⃣ Sekali`** (one-time monthly bills, auto-cleaned on month rollover once paid), plus a `SPayLater (Auto)` option so subscriptions billed to SPayLater never double-deduct your bank balance. Manage directly from Telegram (`/paylater` — add, edit/adjust amounts with `+50k`/`-20k`/`300k`, delete, and mark paid — or quick-add `paylater Spotify 55k 19 spaylater rutin`).
+- **Automated Monthly Closing Recap (1st of Every Month):** Sends a summary of the previous month: income vs expenses, net balance, total saved to SeaBank, Top 3 expense categories, and % savings/overspend comparison against the prior month.
+- **New `📦 Lainnya` Category:** Catch-all category for ad-hoc expenses.
 - **Auto-Monthly Tabs & Dynamic Budget Dashboard:** Logs transactions into `Transaksi <Mon> <YYYY>` (e.g., `Transaksi Des 2026`, `Transaksi Jan 2027`). The `Budget` tab uses dynamic `INDIRECT` + `CHOOSE` formulas so monthly totals roll over automatically without manual formula edits.
 - **Daily Budget Summary:** Sends a nightly remaining-budget digest per category (23:00–00:00) with color-coded status indicators.
 
@@ -23,16 +28,25 @@ flowchart LR
     A["Bank / E-Wallet Emails"] -->|"Auto-Forward (optional)"| B["Primary Gmail"]
     B -->|"1-min Trigger"| C["Google Apps Script"]
     D["Telegram Bot"] <-->|"Webhook (200 OK)"| C
-    C <--> E["Google Sheets (Transaksi, Budget, Dompet)"]
+    C <--> E["Google Sheets (Transaksi, Budget, Dompet, Paylater)"]
 ```
 
 ## Telegram Commands
 
 | Command / Format | Function | Example |
 | :--- | :--- | :--- |
+| `/start` / `/menu` | Open interactive main menu (tap buttons, just type amount) | `/start` |
+| `/keluar` | Guided expense flow (pick wallet → type amount) | `/keluar` |
+| `/masuk` | Guided income flow (pick wallet → type amount) | `/masuk` |
+| `/transfer` | Guided inter-wallet transfer (from → to → amount) | `/transfer` |
+| `/cair` | Guided GoPay Merchant → BCA payout flow | `/cair` |
+| `/paylater` | View, add, edit/adjust amounts (`+50k`), delete, and mark Paylater bills as paid | `/paylater` |
+| `paylater <platform> <amount> <day> [wallet/spaylater] [rutin\|sekali]` | Quick-add a Paylater bill | `paylater Spotify 55k 19 spaylater rutin`, `paylater SPayLater 123k 25 bca sekali` |
+| `/rekap` | View the previous month's closing recap anytime | `/rekap` |
+| `/batal` | Cancel an active guided input session | `/batal` |
 | `<title> <amount> [wallet]` | Log a `Pending` expense + inline category buttons | `makan 20k`, `kuota 50k gopay` |
 | `masuk <amount> [wallet]` | Log income (amount & wallet in any order) | `masuk 100k bca`, `masuk gpm 50k` |
-| `pindah <amount> <from> <to>` | Log an inter-wallet transfer (excluded from expenses) | `pindah 500k bca seabank` |
+| `pindah <amount> <from> <to> [note]` | Log an inter-wallet transfer (excluded from expenses) | `pindah 500k bca seabank` |
 | `cair <amount>` / `cair semua` | Request GoPay Merchant → BCA payout (`Menunggu Pencairan`) | `cair 50k`, `cair semua` |
 | `/dompet` | View live balance per wallet, pending payouts, and total | `/dompet` |
 | `/set <wallet> <amount>` | Calibrate `Saldo Awal` so bot balances match actual balances | `/set bca 76k`, `/set gpm 50k` |
@@ -59,23 +73,25 @@ flowchart LR
 | `WEB_APP_URL` | Deployed Web App URL (filled in Step 3) |
 
 ### 3. Deploy Web App & Register Webhook
-1. Run **`setupSheets`** once from the Apps Script editor to initialize `Transaksi <Mon> <YYYY>`, `Budget`, and `Dompet`.
+1. Run **`setupSheets`** once from the Apps Script editor to initialize `Transaksi <Mon> <YYYY>`, `Budget`, `Dompet`, and `Paylater`.
 2. Click **Deploy → New deployment → Web app**:
    - **Execute as:** Me
    - **Who has access:** Anyone
 3. Copy the **Web app URL** and save it in Script Properties as **`WEB_APP_URL`**.
-4. Run **`setWebhook`** once from the editor.
+4. Run **`setWebhook`** once from the editor (registers both the webhook and the Telegram bot command menu via `setBotCommands`).
 
-> **Important when updating code:** Never create a new deployment (it changes the webhook URL). Always update via **Deploy → Manage deployments → Edit (pencil icon) → Version: New version → Deploy**.
+> **Important when updating code:** Never create a new deployment (it changes the webhook URL). Always update via **Deploy → Manage deployments → Edit (pencil icon) → Version: New version → Deploy**. When upgrading from an older version, also run `setupSheets` and `setBotCommands` once.
 
-### 4. Add 3 Time-Driven Triggers
-Open **Triggers** (clock icon in the left sidebar) → **+ Add Trigger** for these three functions:
+### 4. Add 5 Time-Driven Triggers
+Open **Triggers** (clock icon in the left sidebar) → **+ Add Trigger** for these five functions:
 
 | Function | Event Source | Schedule | Purpose |
 | :--- | :--- | :--- | :--- |
 | `checkBankEmails` | Time-driven | Minutes timer → **Every minute** | Reads new bank/e-wallet emails |
+| `checkPaylaterReminders` | Time-driven | Day timer → **8am to 9am** | Sends Paylater reminders (D-3, D-1, D-0) & resets status on the 1st |
 | `autoSettleGoPayMerchant` | Time-driven | Day timer → **10pm to 11pm** | Queues GoPay Merchant settlement (≥ Rp10,000) |
 | `sendDailyBudgetSummary` | Time-driven | Day timer → **11pm to midnight** | Sends daily remaining-budget recap to Telegram |
+| `sendMonthlyClosingRecap` | Time-driven | Month timer → **Day 1, 8am to 9am** | Sends previous month's closing recap |
 
 ### 5. (Optional) Gmail Auto-Forward for a Separate Bank Email Account
 If your bank emails arrive at a different Gmail account than the one hosting Apps Script:
